@@ -21,6 +21,7 @@ type Options struct {
 	Retries    int
 	RetryDelay time.Duration
 	Client     *http.Client
+	Debug      bool
 }
 
 type Response struct {
@@ -131,14 +132,14 @@ func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, e
 		}
 
 		if resp.StatusCode >= 500 && attempt < retries {
-			lastErr = fmt.Errorf("server error: %d", resp.StatusCode)
+			lastErr = fmt.Errorf("%s %s: server error %d: %s", method, rawURL, resp.StatusCode, string(resp.Body))
 			continue
 		}
 
 		return resp, nil
 	}
 
-	return nil, fmt.Errorf("request failed after %d attempts: %w", retries+1, lastErr)
+	return nil, fmt.Errorf("%s %s: failed after %d attempts: %w", method, rawURL, retries+1, lastErr)
 }
 
 func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, error) {
@@ -155,7 +156,7 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 		default:
 			jsonBytes, err := json.Marshal(v)
 			if err != nil {
-				return nil, fmt.Errorf("failed to marshal body: %w", err)
+				return nil, fmt.Errorf("%s %s: failed to marshal body: %w", method, rawURL, err)
 			}
 			bodyReader = bytes.NewReader(jsonBytes)
 		}
@@ -163,7 +164,7 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 
 	req, err := http.NewRequest(method, rawURL, bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("%s %s: failed to create request: %w", method, rawURL, err)
 	}
 
 	if opt != nil {
@@ -199,15 +200,21 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 		client = &http.Client{Timeout: opt.Timeout}
 	}
 
+	debug := opt != nil && opt.Debug
+
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s %s: %w", method, rawURL, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, fmt.Errorf("%s %s: failed to read response: %w", method, rawURL, err)
+	}
+
+	if debug {
+		fmt.Printf("[DEBUG] %s %s → %d\n[DEBUG] Body: %s\n", method, rawURL, resp.StatusCode, string(respBody))
 	}
 
 	return &Response{
