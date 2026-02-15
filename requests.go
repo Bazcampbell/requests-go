@@ -1,4 +1,4 @@
-package requests
+package goreq
 
 import (
 	"bytes"
@@ -39,8 +39,8 @@ func (r *Response) JSON(v interface{}) error {
 
 // Get performs an HTTP GET request.
 //
-//	resp, err := requests.Get("https://api.example.com/users")
-//	resp, err := requests.Get("https://api.example.com/users", &requests.Options{
+//	resp, err := goreq.Get("https://api.example.com/users")
+//	resp, err := goreq.Get("https://api.example.com/users", &goreq.Options{
 //	    Headers: map[string]string{"Authorization": "Bearer token"},
 //	    Retries: 3,
 //	})
@@ -51,10 +51,54 @@ func Get(url string, opts ...*Options) (*Response, error) {
 // Post performs an HTTP POST request. Body can be []byte, string, io.Reader,
 // or any other type which gets JSON-encoded automatically.
 //
-//	resp, err := requests.Post("https://api.example.com/users", map[string]string{"name": "Baz"})
-//	resp, err := requests.Post("https://api.example.com/users", `{"name":"Baz"}`)
+//	resp, err := goreq.Post("https://api.example.com/users", map[string]string{"name": "Baz"})
+//	resp, err := goreq.Post("https://api.example.com/users", `{"name":"Baz"}`)
 func Post(url string, body interface{}, opts ...*Options) (*Response, error) {
 	return do(http.MethodPost, url, body, opts...)
+}
+
+// GetJSON performs a GET and returns the raw JSON response body.
+func GetJSON(url string, opts ...*Options) (json.RawMessage, error) {
+	resp, err := Get(url, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(resp.Body), nil
+}
+
+// PostJSON performs a POST and returns the raw JSON response body.
+func PostJSON(url string, body interface{}, opts ...*Options) (json.RawMessage, error) {
+	resp, err := Post(url, body, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(resp.Body), nil
+}
+
+// GetType performs a GET and unmarshals the JSON response into T.
+func GetType[T any](url string, opts ...*Options) (T, error) {
+	var result T
+	resp, err := Get(url, opts...)
+	if err != nil {
+		return result, err
+	}
+	if err := json.Unmarshal(resp.Body, &result); err != nil {
+		return result, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	return result, nil
+}
+
+// PostType performs a POST and unmarshals the JSON response into T.
+func PostType[T any](url string, body interface{}, opts ...*Options) (T, error) {
+	var result T
+	resp, err := Post(url, body, opts...)
+	if err != nil {
+		return result, err
+	}
+	if err := json.Unmarshal(resp.Body, &result); err != nil {
+		return result, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	return result, nil
 }
 
 func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, error) {
