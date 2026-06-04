@@ -43,77 +43,70 @@ func debugf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "[goreq] "+format+"\n", args...)
 }
 
-func isDebug(opts []*Options) bool {
-	return len(opts) > 0 && opts[0] != nil && opts[0].Debug
+// Get performs an HTTP GET request. opt may be nil for defaults.
+func Get(url string, opt *Options) (*Response, error) {
+	return do(http.MethodGet, url, nil, opt)
 }
 
-func Get(url string, opts ...*Options) (*Response, error) {
-	return do(http.MethodGet, url, nil, opts...)
+// Post performs an HTTP POST request. opt may be nil for defaults.
+func Post(url string, body interface{}, opt *Options) (*Response, error) {
+	return do(http.MethodPost, url, body, opt)
 }
 
-func Post(url string, body interface{}, opts ...*Options) (*Response, error) {
-	return do(http.MethodPost, url, body, opts...)
-}
-
-func GetJSON(url string, opts ...*Options) (json.RawMessage, error) {
-	resp, err := Get(url, opts...)
+func GetJSON(url string, opt *Options) (json.RawMessage, error) {
+	resp, err := Get(url, opt)
 	if err != nil {
 		return nil, err
 	}
 	return json.RawMessage(resp.Body), nil
 }
 
-func PostJSON(url string, body interface{}, opts ...*Options) (json.RawMessage, error) {
-	resp, err := Post(url, body, opts...)
+func PostJSON(url string, body interface{}, opt *Options) (json.RawMessage, error) {
+	resp, err := Post(url, body, opt)
 	if err != nil {
 		return nil, err
 	}
 	return json.RawMessage(resp.Body), nil
 }
 
-func GetType[T any](url string, opts ...*Options) (T, error) {
-	return unmarshalResp[T](Get(url, opts...))(isDebug(opts))
+func GetType[T any](url string, opt *Options) (T, error) {
+	resp, err := Get(url, opt)
+	return unmarshalResp[T](resp, err, opt != nil && opt.Debug)
 }
 
-func PostType[T any](url string, body interface{}, opts ...*Options) (T, error) {
-	return unmarshalResp[T](Post(url, body, opts...))(isDebug(opts))
+func PostType[T any](url string, body interface{}, opt *Options) (T, error) {
+	resp, err := Post(url, body, opt)
+	return unmarshalResp[T](resp, err, opt != nil && opt.Debug)
 }
 
 // unmarshalResp checks the status code and unmarshals, including the
 // response body in any error so failures are self-explanatory.
-func unmarshalResp[T any](resp *Response, err error) func(debug bool) (T, error) {
-	return func(debug bool) (T, error) {
-		var result T
-		if err != nil {
-			return result, err
-		}
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			if debug {
-				debugf("non-2xx status %d, headers: %v", resp.StatusCode, resp.Headers)
-			}
-			return result, fmt.Errorf("status %d: %s", resp.StatusCode, resp.Body)
-		}
-
-		if jsonErr := json.Unmarshal(resp.Body, &result); jsonErr != nil {
-			if debug {
-				debugf("unmarshal failed into %T: %v", result, jsonErr)
-				debugf("raw body: %s", resp.Body)
-				debugf("content-type: %s", resp.Headers.Get("Content-Type"))
-			}
-			return result, fmt.Errorf("failed to unmarshal response (status %d, content-type %q) into %T: %w: body: %s",
-				resp.StatusCode, resp.Headers.Get("Content-Type"), result, jsonErr, resp.Body)
-		}
-		return result, nil
+func unmarshalResp[T any](resp *Response, err error, debug bool) (T, error) {
+	var result T
+	if err != nil {
+		return result, err
 	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if debug {
+			debugf("non-2xx status %d, headers: %v", resp.StatusCode, resp.Headers)
+		}
+		return result, fmt.Errorf("status %d: %s", resp.StatusCode, resp.Body)
+	}
+
+	if jsonErr := json.Unmarshal(resp.Body, &result); jsonErr != nil {
+		if debug {
+			debugf("unmarshal failed into %T: %v", result, jsonErr)
+			debugf("raw body: %s", resp.Body)
+			debugf("content-type: %s", resp.Headers.Get("Content-Type"))
+		}
+		return result, fmt.Errorf("failed to unmarshal response (status %d, content-type %q) into %T: %w: body: %s",
+			resp.StatusCode, resp.Headers.Get("Content-Type"), result, jsonErr, resp.Body)
+	}
+	return result, nil
 }
 
-func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, error) {
-	var opt *Options
-	if len(opts) > 0 && opts[0] != nil {
-		opt = opts[0]
-	}
-
+func do(method, rawURL string, body interface{}, opt *Options) (*Response, error) {
 	debug := opt != nil && opt.Debug
 
 	retries := 0
@@ -166,7 +159,7 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 			bodyDesc = string(v)
 		case string:
 			bodyReader = strings.NewReader(v)
-			bodyDesc = string(v)
+			bodyDesc = v
 		case io.Reader:
 			bodyReader = v
 			bodyDesc = "(io.Reader — not shown)"
