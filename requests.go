@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -38,27 +39,29 @@ func (r *Response) JSON(v interface{}) error {
 	return json.Unmarshal(r.Body, v)
 }
 
-// Get performs an HTTP GET request.
-//
-//	resp, err := goreq.Get("https://api.example.com/users")
-//	resp, err := goreq.Get("https://api.example.com/users", &goreq.Options{
-//	    Headers: map[string]string{"Authorization": "Bearer token"},
-//	    Retries: 3,
-//	})
+func debugf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "[goreq] "+format+"\n", args...)
+}
+
+func truncate(b []byte, n int) string {
+	if len(b) > n {
+		return string(b[:n]) + fmt.Sprintf("... (%d bytes total)", len(b))
+	}
+	return string(b)
+}
+
+func isDebug(opts []*Options) bool {
+	return len(opts) > 0 && opts[0] != nil && opts[0].Debug
+}
+
 func Get(url string, opts ...*Options) (*Response, error) {
 	return do(http.MethodGet, url, nil, opts...)
 }
 
-// Post performs an HTTP POST request. Body can be []byte, string, io.Reader,
-// or any other type which gets JSON-encoded automatically.
-//
-//	resp, err := goreq.Post("https://api.example.com/users", map[string]string{"name": "Baz"})
-//	resp, err := goreq.Post("https://api.example.com/users", `{"name":"Baz"}`)
 func Post(url string, body interface{}, opts ...*Options) (*Response, error) {
 	return do(http.MethodPost, url, body, opts...)
 }
 
-// GetJSON performs a GET and returns the raw JSON response body.
 func GetJSON(url string, opts ...*Options) (json.RawMessage, error) {
 	resp, err := Get(url, opts...)
 	if err != nil {
@@ -67,7 +70,6 @@ func GetJSON(url string, opts ...*Options) (json.RawMessage, error) {
 	return json.RawMessage(resp.Body), nil
 }
 
-// PostJSON performs a POST and returns the raw JSON response body.
 func PostJSON(url string, body interface{}, opts ...*Options) (json.RawMessage, error) {
 	resp, err := Post(url, body, opts...)
 	if err != nil {
@@ -76,30 +78,41 @@ func PostJSON(url string, body interface{}, opts ...*Options) (json.RawMessage, 
 	return json.RawMessage(resp.Body), nil
 }
 
-// GetType performs a GET and unmarshals the JSON response into T.
 func GetType[T any](url string, opts ...*Options) (T, error) {
-	var result T
-	resp, err := Get(url, opts...)
-	if err != nil {
-		return result, err
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return result, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-	return result, nil
+	return unmarshalResp[T](Get(url, opts...))(isDebug(opts))
 }
 
-// PostType performs a POST and unmarshals the JSON response into T.
 func PostType[T any](url string, body interface{}, opts ...*Options) (T, error) {
-	var result T
-	resp, err := Post(url, body, opts...)
-	if err != nil {
-		return result, err
+	return unmarshalResp[T](Post(url, body, opts...))(isDebug(opts))
+}
+
+// unmarshalResp checks the status code and unmarshals, including the
+// response body in any error so failures are self-explanatory.
+func unmarshalResp[T any](resp *Response, err error) func(debug bool) (T, error) {
+	return func(debug bool) (T, error) {
+		var result T
+		if err != nil {
+			return result, err
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if debug {
+				debugf("non-2xx status %d, headers: %v", resp.StatusCode, resp.Headers)
+			}
+			return result, fmt.Errorf("status %d: %s", resp.StatusCode, truncate(resp.Body, 500))
+		}
+
+		if jsonErr := json.Unmarshal(resp.Body, &result); jsonErr != nil {
+			if debug {
+				debugf("unmarshal failed into %T: %v", result, jsonErr)
+				debugf("raw body: %s", truncate(resp.Body, 2000))
+				debugf("content-type: %s", resp.Headers.Get("Content-Type"))
+			}
+			return result, fmt.Errorf("failed to unmarshal response (status %d, content-type %q) into %T: %w: body: %s",
+				resp.StatusCode, resp.Headers.Get("Content-Type"), result, jsonErr, truncate(resp.Body, 500))
+		}
+		return result, nil
 	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return result, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-	return result, nil
 }
 
 func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, error) {
@@ -107,6 +120,8 @@ func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, e
 	if len(opts) > 0 && opts[0] != nil {
 		opt = opts[0]
 	}
+
+	debug := opt != nil && opt.Debug
 
 	retries := 0
 	retryDelay := 500 * time.Millisecond
@@ -122,6 +137,9 @@ func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, e
 		if attempt > 0 {
 			backoff := time.Duration(float64(retryDelay) * math.Pow(2, float64(attempt-1)))
 			jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
+			if debug {
+				debugf("retry %d/%d after %v (last error: %v)", attempt, retries, backoff+jitter, lastErr)
+			}
 			time.Sleep(backoff + jitter)
 		}
 
@@ -132,7 +150,7 @@ func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, e
 		}
 
 		if resp.StatusCode >= 500 && attempt < retries {
-			lastErr = fmt.Errorf("%s %s: server error %d: %s", method, rawURL, resp.StatusCode, string(resp.Body))
+			lastErr = fmt.Errorf("%s: server error %d: %s", method, resp.StatusCode, truncate(resp.Body, 500))
 			continue
 		}
 
@@ -143,27 +161,40 @@ func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, e
 }
 
 func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, error) {
+	debug := opt != nil && opt.Debug
+
 	var bodyReader io.Reader
+	var bodyDesc string // for debug only
 
 	if body != nil {
 		switch v := body.(type) {
 		case []byte:
 			bodyReader = bytes.NewReader(v)
+			bodyDesc = truncate(v, 500)
 		case string:
 			bodyReader = strings.NewReader(v)
+			bodyDesc = truncate([]byte(v), 500)
 		case io.Reader:
 			bodyReader = v
+			bodyDesc = "(io.Reader — not shown)"
 		default:
 			jsonBytes, err := json.Marshal(v)
 			if err != nil {
+				if debug {
+					debugf("body marshal failed for %T: %v", v, err)
+				}
 				return nil, fmt.Errorf("%s %s: failed to marshal body: %w", method, rawURL, err)
 			}
 			bodyReader = bytes.NewReader(jsonBytes)
+			bodyDesc = truncate(jsonBytes, 500)
 		}
 	}
 
 	req, err := http.NewRequest(method, rawURL, bodyReader)
 	if err != nil {
+		if debug {
+			debugf("request creation failed: %v", err)
+		}
 		return nil, fmt.Errorf("%s %s: failed to create request: %w", method, rawURL, err)
 	}
 
@@ -171,7 +202,6 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 		for k, v := range opt.Headers {
 			req.Header.Set(k, v)
 		}
-
 		if len(opt.Query) > 0 {
 			q := req.URL.Query()
 			for k, v := range opt.Query {
@@ -181,7 +211,6 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 		}
 	}
 
-	// Auto-set Content-Type for POST if not already set
 	if method == http.MethodPost && req.Header.Get("Content-Type") == "" {
 		switch body.(type) {
 		case []byte, string, io.Reader:
@@ -200,21 +229,35 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 		client = &http.Client{Timeout: opt.Timeout}
 	}
 
-	debug := opt != nil && opt.Debug
+	if debug {
+		debugf("→ %s %s", method, req.URL.String())
+		debugf("  headers: %v", req.Header)
+		if bodyDesc != "" {
+			debugf("  body: %s", bodyDesc)
+		}
+	}
 
+	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		if debug {
+			debugf("← transport error after %v: %v", time.Since(start), err)
+		}
 		return nil, fmt.Errorf("%s %s: %w", method, rawURL, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if debug {
+			debugf("← body read failed: %v", err)
+		}
 		return nil, fmt.Errorf("%s %s: failed to read response: %w", method, rawURL, err)
 	}
 
 	if debug {
-		fmt.Printf("[DEBUG] %s %s → %d\n[DEBUG] Body: %s\n", method, rawURL, resp.StatusCode, string(respBody))
+		debugf("← %d in %v, content-type: %s", resp.StatusCode, time.Since(start), resp.Header.Get("Content-Type"))
+		debugf("  body: %s", truncate(respBody, 2000))
 	}
 
 	return &Response{
