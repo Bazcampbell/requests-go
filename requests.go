@@ -43,13 +43,6 @@ func debugf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "[goreq] "+format+"\n", args...)
 }
 
-func truncate(b []byte, n int) string {
-	if len(b) > n {
-		return string(b[:n]) + fmt.Sprintf("... (%d bytes total)", len(b))
-	}
-	return string(b)
-}
-
 func isDebug(opts []*Options) bool {
 	return len(opts) > 0 && opts[0] != nil && opts[0].Debug
 }
@@ -99,17 +92,17 @@ func unmarshalResp[T any](resp *Response, err error) func(debug bool) (T, error)
 			if debug {
 				debugf("non-2xx status %d, headers: %v", resp.StatusCode, resp.Headers)
 			}
-			return result, fmt.Errorf("status %d: %s", resp.StatusCode, truncate(resp.Body, 500))
+			return result, fmt.Errorf("status %d: %s", resp.StatusCode, resp.Body)
 		}
 
 		if jsonErr := json.Unmarshal(resp.Body, &result); jsonErr != nil {
 			if debug {
 				debugf("unmarshal failed into %T: %v", result, jsonErr)
-				debugf("raw body: %s", truncate(resp.Body, 2000))
+				debugf("raw body: %s", resp.Body)
 				debugf("content-type: %s", resp.Headers.Get("Content-Type"))
 			}
 			return result, fmt.Errorf("failed to unmarshal response (status %d, content-type %q) into %T: %w: body: %s",
-				resp.StatusCode, resp.Headers.Get("Content-Type"), result, jsonErr, truncate(resp.Body, 500))
+				resp.StatusCode, resp.Headers.Get("Content-Type"), result, jsonErr, resp.Body)
 		}
 		return result, nil
 	}
@@ -150,7 +143,7 @@ func do(method, rawURL string, body interface{}, opts ...*Options) (*Response, e
 		}
 
 		if resp.StatusCode >= 500 && attempt < retries {
-			lastErr = fmt.Errorf("%s: server error %d: %s", method, resp.StatusCode, truncate(resp.Body, 500))
+			lastErr = fmt.Errorf("%s: server error %d: %s", method, resp.StatusCode, resp.Body)
 			continue
 		}
 
@@ -170,10 +163,10 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 		switch v := body.(type) {
 		case []byte:
 			bodyReader = bytes.NewReader(v)
-			bodyDesc = truncate(v, 500)
+			bodyDesc = string(v)
 		case string:
 			bodyReader = strings.NewReader(v)
-			bodyDesc = truncate([]byte(v), 500)
+			bodyDesc = string(v)
 		case io.Reader:
 			bodyReader = v
 			bodyDesc = "(io.Reader — not shown)"
@@ -186,7 +179,7 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 				return nil, fmt.Errorf("%s %s: failed to marshal body: %w", method, rawURL, err)
 			}
 			bodyReader = bytes.NewReader(jsonBytes)
-			bodyDesc = truncate(jsonBytes, 500)
+			bodyDesc = string(jsonBytes)
 		}
 	}
 
@@ -257,7 +250,7 @@ func doOnce(method, rawURL string, body interface{}, opt *Options) (*Response, e
 
 	if debug {
 		debugf("← %d in %v, content-type: %s", resp.StatusCode, time.Since(start), resp.Header.Get("Content-Type"))
-		debugf("  body: %s", truncate(respBody, 2000))
+		debugf("  body: %s", respBody)
 	}
 
 	return &Response{
