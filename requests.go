@@ -79,6 +79,23 @@ func PostType[T any](url string, body interface{}, opt *Options) (T, error) {
 	return unmarshalResp[T](resp, err, opt != nil && opt.Debug)
 }
 
+func Delete(url string, opt *Options) (*Response, error) {
+	return do(http.MethodDelete, url, nil, opt)
+}
+
+func DeleteJSON(url string, opt *Options) (json.RawMessage, error) {
+	resp, err := Delete(url, opt)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(resp.Body), nil
+}
+
+func DeleteType[T any](url string, opt *Options) (T, error) {
+	resp, err := Delete(url, opt)
+	return unmarshalResp[T](resp, err, opt != nil && opt.Debug)
+}
+
 // unmarshalResp checks the status code and unmarshals, including the
 // response body in any error so failures are self-explanatory.
 func unmarshalResp[T any](resp *Response, err error, debug bool) (T, error) {
